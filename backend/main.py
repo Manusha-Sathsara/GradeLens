@@ -1,61 +1,79 @@
 """
-GradeLens - University GPA Calculator & OCR System
-FastAPI Backend Entry Point
+GradeLens v2.0 — FastAPI Application Entry Point
+Central Academic Result Registry, GPA Ledger & Cohort Ranking Hub
 """
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from database.connection import test_connection
-import os
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 
-# Create FastAPI app
+from core.config import get_settings
+from core.security import SecurityHeadersMiddleware
+from database.connection import create_all_tables, test_connection
+
+settings = get_settings()
+limiter = Limiter(key_func=get_remote_address, default_limits=["120/minute"])
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    test_connection()
+    create_all_tables()
+    yield
+
+
 app = FastAPI(
     title="GradeLens API",
-    description="University GPA Calculator with OCR for Result Sheets",
-    version="1.0.0"
+    description="SUSL Faculty of Computing academic result registry, GPA ledger, OCR workbench, and handbook advisor.",
+    version="2.0.0",
+    lifespan=lifespan,
 )
 
-# CORS configuration
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],  # Next.js frontend
+    allow_origins=settings.cors_origins_list,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
 )
 
-# Test database connection on startup
-@app.on_event("startup")
-async def startup_event():
-    print("🚀 Starting GradeLens API...")
-    test_connection()
 
 @app.get("/")
 async def root():
-    """Health check endpoint"""
     return {
-        "message": "GradeLens API is running",
-        "version": "1.0.0",
-        "status": "healthy"
+        "service": "GradeLens API",
+        "version": "2.0.0",
+        "status": "healthy",
     }
+
 
 @app.get("/health")
 async def health_check():
-    """Detailed health check"""
     return {
         "status": "healthy",
-        "database": "connected",
-        "gemini_api": "configured" if os.getenv("GEMINI_API_KEY") else "not configured"
+        "environment": settings.ENV,
+        "dev_auth_mode": settings.is_dev_auth_enabled,
+        "ocr_primary_provider": settings.OCR_PRIMARY_PROVIDER,
+        "gemini_configured": bool(settings.GEMINI_API_KEY),
     }
 
-# Import and include routers
-from api import auth, modules, enrollment, upload, leaderboard, students
 
-app.include_router(auth.router, prefix="/api/auth", tags=["Authentication"])
-app.include_router(modules.router, prefix="/api/modules", tags=["Modules"])
-app.include_router(enrollment.router, prefix="/api/enrollment", tags=["Enrollment"])
-app.include_router(upload.router, prefix="/api/upload", tags=["Upload"])
-app.include_router(leaderboard.router, prefix="/api/gpa", tags=["GPA & Leaderboard"])
-app.include_router(students.router, prefix="/api/students", tags=["Students"])
+# Import and mount v1 routers
+from api import v1_auth, v1_registry, v1_ocr, v1_advisor
+
+app.include_router(v1_auth.router, prefix="/api/v1/auth", tags=["Authentication"])
+app.include_router(v1_registry.router, prefix="/api/v1", tags=["Registry & Analytics"])
+app.include_router(v1_ocr.router, prefix="/api/v1/ocr", tags=["OCR & Verification"])
+app.include_router(v1_advisor.router, prefix="/api/v1/advisor", tags=["Handbook Advisor"])
+
 
 if __name__ == "__main__":
     import uvicorn
