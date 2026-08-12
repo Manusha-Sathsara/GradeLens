@@ -1,329 +1,293 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import Link from "next/link";
+import { ArrowRight, BookOpen, ShieldCheck, Upload, UserCheck } from "lucide-react";
+import { AppShell } from "@/components/ui/AppShell";
+import { Badge } from "@/components/ui/Badge";
+import { DataTable, type TableColumn } from "@/components/ui/DataTable";
 import { api } from "@/lib/api";
+import {
+  DEMO_ANALYTICS,
+  DEMO_CLAIMS,
+  DEMO_MODULES,
+  DEMO_OCR_BATCHES,
+} from "@/lib/demo-data";
+import { isDevAuthEnabled } from "@/lib/dev-session";
+import type { OCRBatchSummary } from "@/lib/types";
+import { formatDateShort } from "@/lib/utils";
 
-export default function AdminDashboard() {
-    const router = useRouter();
-    const [activeTab, setActiveTab] = useState<"enrollment" | "results" | "modules">("enrollment");
+export default function AdminDashboardPage() {
+  const [batches, setBatches] = useState<OCRBatchSummary[]>([]);
+  const [counts, setCounts] = useState({
+    students: 0,
+    pendingBatches: 0,
+    pendingClaims: 0,
+    modules: 0,
+  });
+  const [loading, setLoading] = useState(true);
+  const [previewMode, setPreviewMode] = useState(false);
 
-    // Enrollment state
-    const [enrollmentFile, setEnrollmentFile] = useState<File | null>(null);
-    const [enrollmentLoading, setEnrollmentLoading] = useState(false);
-    const [enrollmentResult, setEnrollmentResult] = useState<any>(null);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      api.getOCRBatches(),
+      api.getIdentityClaims(),
+      api.getStudents(),
+      api.getModules(),
+    ])
+      .then(([batchList, claims, students, modules]) => {
+        if (cancelled) return;
+        setBatches(batchList);
+        setCounts({
+          students: students.length,
+          pendingBatches: batchList.filter((b) => b.status !== "published").length,
+          pendingClaims: claims.filter((c) => c.status === "pending").length,
+          modules: modules.length,
+        });
+        setPreviewMode(false);
+      })
+      .catch(() => {
+        if (cancelled || !isDevAuthEnabled()) return;
+        setBatches(DEMO_OCR_BATCHES);
+        setCounts({
+          students: DEMO_ANALYTICS.total_students,
+          pendingBatches: DEMO_OCR_BATCHES.filter((b) => b.status !== "published").length,
+          pendingClaims: DEMO_CLAIMS.filter((c) => c.status === "pending").length,
+          modules: DEMO_MODULES.length,
+        });
+        setPreviewMode(true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
 
-    // Results state
-    const [resultsFile, setResultsFile] = useState<File | null>(null);
-    const [resultsLoading, setResultsLoading] = useState(false);
-    const [resultsData, setResultsData] = useState<any>(null);
-
-    // Module state
-    const [moduleCode, setModuleCode] = useState("");
-    const [moduleName, setModuleName] = useState("");
-    const [moduleCredits, setModuleCredits] = useState("");
-    const [moduleLoading, setModuleLoading] = useState(false);
-
-    const handleEnrollmentUpload = async () => {
-        if (!enrollmentFile) return;
-
-        setEnrollmentLoading(true);
-        try {
-            const result = await api.uploadEnrollment(enrollmentFile);
-            setEnrollmentResult(result);
-            setEnrollmentFile(null);
-        } catch (err: any) {
-            alert(err.message);
-        } finally {
-            setEnrollmentLoading(false);
-        }
+    return () => {
+      cancelled = true;
     };
+  }, []);
 
-    const handleResultsUpload = async () => {
-        if (!resultsFile) return;
-
-        setResultsLoading(true);
-        try {
-            const result = await api.uploadResults(resultsFile);
-            setResultsData(result);
-            setResultsFile(null);
-        } catch (err: any) {
-            alert(err.message);
-        } finally {
-            setResultsLoading(false);
-        }
-    };
-
-    const handleCreateModule = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setModuleLoading(true);
-
-        try {
-            await api.createModule(moduleCode, moduleName, parseFloat(moduleCredits));
-            alert("Module created successfully!");
-            setModuleCode("");
-            setModuleName("");
-            setModuleCredits("");
-        } catch (err: any) {
-            alert(err.message);
-        } finally {
-            setModuleLoading(false);
-        }
-    };
-
-    const handleLogout = () => {
-        api.logout();
-        router.push("/");
-    };
-
-    return (
-        <div className="min-h-screen bg-gray-50">
-            {/* Header */}
-            <nav className="bg-white border-b">
-                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-                    <div className="flex justify-between items-center h-16">
-                        <div className="flex items-center space-x-2">
-                            <div className="w-8 h-8 bg-gradient-to-br from-indigo-600 to-purple-600 rounded-lg"></div>
-                            <span className="text-2xl font-bold bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-transparent">
-                                GradeLens Admin
-                            </span>
-                        </div>
-                        <div className="flex items-center space-x-4">
-                            <Link href="/admin/modules" className="text-gray-700 hover:text-indigo-600">
-                                Modules
-                            </Link>
-                            <Link href="/admin/students" className="text-gray-700 hover:text-indigo-600">
-                                Students
-                            </Link>
-                            <Link href="/leaderboard" className="text-gray-700 hover:text-indigo-600">
-                                Leaderboard
-                            </Link>
-                            <button
-                                onClick={handleLogout}
-                                className="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300"
-                            >
-                                Logout
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </nav>
-
-            {/* Main Content */}
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-                <h1 className="text-3xl font-bold text-gray-900 mb-8">Admin Dashboard</h1>
-
-                {/* Tabs */}
-                <div className="flex space-x-4 mb-8 border-b">
-                    <button
-                        onClick={() => setActiveTab("enrollment")}
-                        className={`px-4 py-2 font-medium ${activeTab === "enrollment"
-                            ? "text-indigo-600 border-b-2 border-indigo-600"
-                            : "text-gray-600 hover:text-gray-900"
-                            }`}
-                    >
-                        Upload Enrollment
-                    </button>
-                    <button
-                        onClick={() => setActiveTab("results")}
-                        className={`px-4 py-2 font-medium ${activeTab === "results"
-                            ? "text-indigo-600 border-b-2 border-indigo-600"
-                            : "text-gray-600 hover:text-gray-900"
-                            }`}
-                    >
-                        Upload Results
-                    </button>
-                    <button
-                        onClick={() => setActiveTab("modules")}
-                        className={`px-4 py-2 font-medium ${activeTab === "modules"
-                            ? "text-indigo-600 border-b-2 border-indigo-600"
-                            : "text-gray-600 hover:text-gray-900"
-                            }`}
-                    >
-                        Manage Modules
-                    </button>
-                </div>
-
-                {/* Enrollment Tab */}
-                {activeTab === "enrollment" && (
-                    <div className="bg-white rounded-xl shadow-sm p-8">
-                        <h2 className="text-2xl font-semibold mb-4">Upload Student Enrollment List</h2>
-                        <p className="text-gray-600 mb-6">
-                            Upload a CSV, Excel, or image file containing student enrollment data.
-                        </p>
-
-                        <div className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center">
-                            <input
-                                type="file"
-                                accept=".csv,.xlsx,.xls,.png,.jpg,.jpeg"
-                                onChange={(e) => setEnrollmentFile(e.target.files?.[0] || null)}
-                                className="hidden"
-                                id="enrollment-upload"
-                            />
-                            <label htmlFor="enrollment-upload" className="cursor-pointer">
-                                <div className="text-gray-600">
-                                    <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-                                    </svg>
-                                    <p className="mt-2">Click to upload or drag and drop</p>
-                                    <p className="text-sm text-gray-500">CSV, Excel, or Image files</p>
-                                </div>
-                            </label>
-
-                            {enrollmentFile && (
-                                <div className="mt-4">
-                                    <p className="text-sm font-medium text-gray-900">{enrollmentFile.name}</p>
-                                    <button
-                                        onClick={handleEnrollmentUpload}
-                                        disabled={enrollmentLoading}
-                                        className="mt-4 px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
-                                    >
-                                        {enrollmentLoading ? "Uploading..." : "Upload"}
-                                    </button>
-                                </div>
-                            )}
-                        </div>
-
-                        {enrollmentResult && (
-                            <div className="mt-6 bg-green-50 border border-green-200 rounded-lg p-4">
-                                <p className="text-green-800 font-medium">
-                                    ✓ Successfully enrolled {enrollmentResult.enrolled_count} students
-                                    {enrollmentResult.duplicates > 0 && ` (${enrollmentResult.duplicates} updated)`}
-                                </p>
-                            </div>
-                        )}
-                    </div>
-                )}
-
-                {/* Results Tab */}
-                {activeTab === "results" && (
-                    <div className="bg-white rounded-xl shadow-sm p-8">
-                        <h2 className="text-2xl font-semibold mb-4">Upload Result Sheet</h2>
-                        <p className="text-gray-600 mb-6">
-                            Upload a scanned result sheet image. AI will extract grades automatically.
-                        </p>
-
-                        <div className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center">
-                            <input
-                                type="file"
-                                accept=".png,.jpg,.jpeg"
-                                onChange={(e) => setResultsFile(e.target.files?.[0] || null)}
-                                className="hidden"
-                                id="results-upload"
-                            />
-                            <label htmlFor="results-upload" className="cursor-pointer">
-                                <div className="text-gray-600">
-                                    <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                                    </svg>
-                                    <p className="mt-2">Click to upload result sheet image</p>
-                                    <p className="text-sm text-gray-500">PNG or JPG format</p>
-                                </div>
-                            </label>
-
-                            {resultsFile && (
-                                <div className="mt-4">
-                                    <p className="text-sm font-medium text-gray-900">{resultsFile.name}</p>
-                                    <button
-                                        onClick={handleResultsUpload}
-                                        disabled={resultsLoading}
-                                        className="mt-4 px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
-                                    >
-                                        {resultsLoading ? "Processing..." : "Upload & Process"}
-                                    </button>
-                                </div>
-                            )}
-                        </div>
-
-                        {resultsData && (
-                            <div className="mt-6 space-y-4">
-                                <div className={`border rounded-lg p-4 ${resultsData.success ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'}`}>
-                                    <p className={`font-medium ${resultsData.success ? 'text-green-800' : 'text-red-800'}`}>
-                                        {resultsData.success ? '✓' : '✗'} Module: {resultsData.module}
-                                    </p>
-                                    <p className="text-sm mt-1">
-                                        Saved: {resultsData.saved} | Skipped: {resultsData.skipped}
-                                    </p>
-                                </div>
-
-                                {resultsData.warnings && resultsData.warnings.length > 0 && (
-                                    <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
-                                        <p className="font-medium text-yellow-800 mb-2">Warnings:</p>
-                                        <ul className="text-sm text-yellow-700 space-y-1">
-                                            {resultsData.warnings.slice(0, 5).map((w: any, i: number) => (
-                                                <li key={i}>
-                                                    {w.index}: {w.reason}
-                                                </li>
-                                            ))}
-                                        </ul>
-                                    </div>
-                                )}
-                            </div>
-                        )}
-                    </div>
-                )}
-
-                {/* Modules Tab */}
-                {activeTab === "modules" && (
-                    <div className="bg-white rounded-xl shadow-sm p-8">
-                        <h2 className="text-2xl font-semibold mb-4 text-gray-900">Create New Module</h2>
-
-                        <form onSubmit={handleCreateModule} className="space-y-4 max-w-md">
-                            <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-2">
-                                    Module Code
-                                </label>
-                                <input
-                                    type="text"
-                                    value={moduleCode}
-                                    onChange={(e) => setModuleCode(e.target.value)}
-                                    required
-                                    placeholder="e.g., IS2104"
-                                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                                />
-                            </div>
-
-                            <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-2">
-                                    Module Name
-                                </label>
-                                <input
-                                    type="text"
-                                    value={moduleName}
-                                    onChange={(e) => setModuleName(e.target.value)}
-                                    required
-                                    placeholder="e.g., Database Systems"
-                                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                                />
-                            </div>
-
-                            <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-2">
-                                    Credits
-                                </label>
-                                <input
-                                    type="number"
-                                    step="0.5"
-                                    value={moduleCredits}
-                                    onChange={(e) => setModuleCredits(e.target.value)}
-                                    required
-                                    placeholder="e.g., 3.0"
-                                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                                />
-                            </div>
-
-                            <button
-                                type="submit"
-                                disabled={moduleLoading}
-                                className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
-                            >
-                                {moduleLoading ? "Creating..." : "Create Module"}
-                            </button>
-                        </form>
-                    </div>
-                )}
-            </div>
+  const columns: TableColumn<OCRBatchSummary>[] = [
+    {
+      key: "id",
+      header: "Batch",
+      render: (row) => (
+        <span className="font-mono text-xs font-medium text-ink-primary tabular-nums">
+          #{row.id}
+        </span>
+      ),
+    },
+    {
+      key: "filename",
+      header: "PDF Document",
+      render: (row) => (
+        <div>
+          <div className="font-medium text-ink-primary">{row.filename}</div>
+          <div className="font-mono text-xs text-ink-muted tabular-nums">
+            {row.module_code || "Auto-detect"} ·{" "}
+            {row.semester ? `Sem ${row.semester}` : "Mixed"} · {row.page_count} pp.
+          </div>
         </div>
-    );
+      ),
+    },
+    {
+      key: "rows",
+      header: "Rows / Flags",
+      align: "right",
+      render: (row) => (
+        <div className="font-mono text-xs tabular-nums">
+          <span className="text-ink-primary">{row.total_rows}</span>
+          {row.flagged_rows > 0 ? (
+            <span className="ml-2 text-warning">({row.flagged_rows} flagged)</span>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      key: "status",
+      header: "Stage",
+      render: (row) => (
+        <Badge
+          tone={
+            row.status === "published"
+              ? "success"
+              : row.status === "in_review"
+                ? "warning"
+                : row.status === "rejected"
+                  ? "danger"
+                  : "neutral"
+          }
+          dot
+        >
+          {row.status === "in_review"
+            ? "In review"
+            : row.status.charAt(0).toUpperCase() + row.status.slice(1)}
+        </Badge>
+      ),
+    },
+    {
+      key: "date",
+      header: "Uploaded",
+      render: (row) => (
+        <span className="font-mono text-xs text-ink-secondary tabular-nums">
+          {formatDateShort(row.created_at)}
+        </span>
+      ),
+    },
+    {
+      key: "action",
+      header: "Workbench",
+      align: "right",
+      render: (row) => (
+        <Link
+          href={`/admin/verify/${row.id}`}
+          className="inline-flex h-8 items-center gap-1 rounded-[7px] border border-hairline-strong bg-base px-2.5 text-xs font-medium text-ink-primary hover:bg-raised transition-colors"
+        >
+          <span>{row.status === "published" ? "Inspect" : "Verify"}</span>
+          <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+        </Link>
+      ),
+    },
+  ];
+
+  return (
+    <AppShell
+      portal="admin"
+      title="Registry Overview"
+      subtitle="Examination administration, OCR staging, and student identity control"
+      actions={
+        <div className="flex items-center gap-2">
+          {previewMode ? (
+            <Badge tone="warning" dot>
+              Preview registry
+            </Badge>
+          ) : null}
+          <Link
+            href="/admin/upload"
+            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-accent px-3 text-xs font-medium text-accent-ink hover:bg-accent-hover transition-colors"
+          >
+            <Upload className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>Upload result PDF</span>
+          </Link>
+        </div>
+      }
+    >
+      {/* 4 Compact KPI Cards */}
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="rounded-[12px] border border-hairline bg-card p-5">
+          <div className="text-xs text-ink-muted">Enrolled Students</div>
+          <div className="mt-1.5 font-mono text-3xl font-medium text-ink-primary tabular-nums">
+            {counts.students}
+          </div>
+          <div className="mt-1.5 text-xs text-ink-secondary">
+            IS & CIS active cohorts
+          </div>
+        </div>
+
+        <div className="rounded-[12px] border border-hairline bg-card p-5">
+          <div className="text-xs text-ink-muted">Pending OCR Batches</div>
+          <div className="mt-1.5 font-mono text-3xl font-medium text-accent tabular-nums">
+            {counts.pendingBatches}
+          </div>
+          <div className="mt-1.5 text-xs text-ink-secondary">
+            Awaiting human verification
+          </div>
+        </div>
+
+        <div className="rounded-[12px] border border-hairline bg-card p-5">
+          <div className="text-xs text-ink-muted">Pending Index Claims</div>
+          <div className="mt-1.5 font-mono text-3xl font-medium text-ink-primary tabular-nums">
+            {counts.pendingClaims}
+          </div>
+          <div className="mt-1.5 text-xs text-ink-secondary">
+            3-way identity approvals
+          </div>
+        </div>
+
+        <div className="rounded-[12px] border border-hairline bg-card p-5">
+          <div className="text-xs text-ink-muted">Curriculum Modules</div>
+          <div className="mt-1.5 font-mono text-3xl font-medium text-ink-primary tabular-nums">
+            {counts.modules}
+          </div>
+          <div className="mt-1.5 text-xs text-ink-secondary">
+            Across 8 academic semesters
+          </div>
+        </div>
+      </div>
+
+      {/* Quick Workflows */}
+      <div className="grid gap-4 md:grid-cols-3">
+        <Link
+          href="/admin/upload"
+          className="rounded-[12px] border border-hairline bg-card p-5 hover:border-hairline-strong hover:bg-raised/40 transition-colors"
+        >
+          <Upload className="h-5 w-5 text-accent" strokeWidth={1.5} />
+          <h2 className="mt-3 font-display text-lg font-medium text-ink-primary">
+            Ingest scanned result PDF
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
+            Run OpenCV deskewing and Gemini VLM extraction into the verification queue.
+          </p>
+        </Link>
+
+        <Link
+          href="/admin/enrollment"
+          className="rounded-[12px] border border-hairline bg-card p-5 hover:border-hairline-strong hover:bg-raised/40 transition-colors"
+        >
+          <UserCheck className="h-5 w-5 text-accent" strokeWidth={1.5} />
+          <h2 className="mt-3 font-display text-lg font-medium text-ink-primary">
+            Enrollment & identity claims
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
+            Import semester enrollment spreadsheets and approve student index bindings.
+          </p>
+        </Link>
+
+        <Link
+          href="/admin/modules"
+          className="rounded-[12px] border border-hairline bg-card p-5 hover:border-hairline-strong hover:bg-raised/40 transition-colors"
+        >
+          <BookOpen className="h-5 w-5 text-accent" strokeWidth={1.5} />
+          <h2 className="mt-3 font-display text-lg font-medium text-ink-primary">
+            Curriculum & Senate export
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
+            Manage 8-semester module credits, non-GPA flags, and audited grade sheets.
+          </p>
+        </Link>
+      </div>
+
+      {/* Recent OCR Staging Queue */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-accent" strokeWidth={1.5} />
+            <h2 className="font-display text-xl font-medium text-ink-primary">
+              OCR staging queue
+            </h2>
+          </div>
+          <Link
+            href="/admin/upload"
+            className="text-xs font-medium text-accent hover:underline"
+          >
+            New upload
+          </Link>
+        </div>
+
+        {loading ? (
+          <div className="rounded-[12px] border border-hairline bg-card p-10 text-center text-sm text-ink-muted">
+            Loading staging queue...
+          </div>
+        ) : (
+          <DataTable
+            columns={columns}
+            data={batches}
+            rowKey={(b) => b.id}
+            caption="Recent OCR staging batches"
+            emptyMessage="No OCR batches queued."
+          />
+        )}
+      </section>
+    </AppShell>
+  );
 }
