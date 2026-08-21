@@ -1,433 +1,479 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
-import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
+import { Edit3, Plus, Trash2 } from "lucide-react";
+import { AppShell } from "@/components/ui/AppShell";
+import { Badge } from "@/components/ui/Badge";
+import { DataTable, type TableColumn } from "@/components/ui/DataTable";
+import { ModalDialog } from "@/components/ui/ModalDialog";
+import { useToast } from "@/components/ui/ToastProvider";
+import { api, ApiError } from "@/lib/api";
+import { DEMO_MODULES } from "@/lib/demo-data";
+import { isDevAuthEnabled } from "@/lib/dev-session";
+import type { DegreeProgramCode, ModuleItem } from "@/lib/types";
+import { cn, formatCredits } from "@/lib/utils";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+export default function AdminModulesPage() {
+  const toast = useToast();
+  const [modules, setModules] = useState<ModuleItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [semesterFilter, setSemesterFilter] = useState<number | "ALL">("ALL");
 
-interface Module {
-    id: number;
-    code: string;
-    name: string;
-    credits: number;
-}
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<ModuleItem | null>(null);
+  const [code, setCode] = useState("");
+  const [name, setName] = useState("");
+  const [credits, setCredits] = useState("3");
+  const [semester, setSemester] = useState("1");
+  const [degree, setDegree] = useState<DegreeProgramCode | "ALL">("IS");
+  const [isCompulsory, setIsCompulsory] = useState(true);
+  const [isNonGpa, setIsNonGpa] = useState(false);
 
-interface StudentResult {
-    index_number: string;
-    initials: string | null;
-    full_name: string | null;
-    grade: string;
-    semester: number;
-}
+  const [deleteTarget, setDeleteTarget] = useState<ModuleItem | null>(null);
+  const [forceRequired, setForceRequired] = useState(false);
 
-interface ModuleWithResults {
-    id: number;
-    code: string;
-    name: string;
-    credits: number;
-    total_students: number;
-    results: StudentResult[];
-}
+  const loadModules = () => {
+    setLoading(true);
+    api
+      .getModules()
+      .then((res) => setModules(res))
+      .catch(() => {
+        if (isDevAuthEnabled()) setModules(DEMO_MODULES);
+      })
+      .finally(() => setLoading(false));
+  };
 
-export default function ModulesPage() {
-    const router = useRouter();
-    const [modules, setModules] = useState<Module[]>([]);
-    const [selectedModule, setSelectedModule] = useState<ModuleWithResults | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [sortBy, setSortBy] = useState<"index" | "name" | "grade">("index");
-    const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
+  useEffect(() => {
+    loadModules();
+  }, []);
 
-    // Edit modal state
-    const [editingModule, setEditingModule] = useState<Module | null>(null);
-    const [editCode, setEditCode] = useState("");
-    const [editName, setEditName] = useState("");
-    const [editCredits, setEditCredits] = useState("");
+  const filtered = useMemo(() => {
+    return modules
+      .filter((m) =>
+        semesterFilter === "ALL" ? true : m.semester === semesterFilter
+      )
+      .sort((a, b) => a.semester - b.semester || a.code.localeCompare(b.code));
+  }, [modules, semesterFilter]);
 
-    useEffect(() => {
-        fetchModules();
-    }, []);
+  const openCreate = () => {
+    setEditing(null);
+    setCode("");
+    setName("");
+    setCredits("3");
+    setSemester(semesterFilter === "ALL" ? "1" : String(semesterFilter));
+    setDegree("IS");
+    setIsCompulsory(true);
+    setIsNonGpa(false);
+    setFormOpen(true);
+  };
 
-    const fetchModules = async () => {
-        try {
-            const token = localStorage.getItem("access_token");
-            const response = await fetch(`${API_URL}/api/modules/`, {
-                headers: { Authorization: `Bearer ${token}` },
-            });
-            if (!response.ok) throw new Error("Failed to fetch modules");
-            const data = await response.json();
-            setModules(data);
-        } catch (error) {
-            console.error("Error fetching modules:", error);
-        } finally {
-            setLoading(false);
+  const openEdit = (mod: ModuleItem) => {
+    setEditing(mod);
+    setCode(mod.code);
+    setName(mod.name);
+    setCredits(String(mod.credits));
+    setSemester(String(mod.semester));
+    setDegree(mod.degree_program_code || "IS");
+    setIsCompulsory(mod.is_compulsory ?? true);
+    setIsNonGpa(mod.is_non_gpa ?? false);
+    setFormOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const payload = {
+      code: code.trim().toUpperCase(),
+      name: name.trim(),
+      credits: parseFloat(credits) || 3,
+      semester: parseInt(semester, 10) || 1,
+      year: Math.ceil((parseInt(semester, 10) || 1) / 2),
+      degree_program_code: degree,
+      is_compulsory: isCompulsory,
+      is_non_gpa: isNonGpa,
+    };
+
+    try {
+      if (editing) {
+        const updated = await api.updateModule(editing.id, payload);
+        setModules((prev) =>
+          prev.map((m) => (m.id === editing.id ? updated : m))
+        );
+        toast.success(`Updated module ${updated.code}.`);
+      } else {
+        const created = await api.createModule(payload);
+        setModules((prev) => [...prev, created]);
+        toast.success(`Created module ${created.code}.`);
+      }
+      setFormOpen(false);
+    } catch (err) {
+      if (isDevAuthEnabled()) {
+        if (editing) {
+          setModules((prev) =>
+            prev.map((m) => (m.id === editing.id ? { ...m, ...payload } : m))
+          );
+        } else {
+          setModules((prev) => [
+            ...prev,
+            { id: Date.now(), ...payload, total_students: 0 },
+          ]);
         }
-    };
+        setFormOpen(false);
+        toast.info("Curriculum updated in local preview mode.");
+      } else {
+        toast.error(err instanceof Error ? err.message : "Failed to save module.");
+      }
+    }
+  };
 
-    const fetchModuleResults = async (moduleId: number) => {
-        try {
-            const token = localStorage.getItem("access_token");
-            const response = await fetch(
-                `${API_URL}/api/modules/${moduleId}/results?sort_by=${sortBy}&order=${sortOrder}`,
-                { headers: { Authorization: `Bearer ${token}` } }
-            );
-            if (!response.ok) throw new Error("Failed to fetch module results");
-            const data = await response.json();
-            setSelectedModule(data);
-        } catch (error) {
-            console.error("Error fetching module results:", error);
-        }
-    };
+  const handleDelete = async (force = false) => {
+    if (!deleteTarget) return;
+    try {
+      await api.deleteModule(deleteTarget.id, force);
+      setModules((prev) => prev.filter((m) => m.id !== deleteTarget.id));
+      toast.success(`Deleted module ${deleteTarget.code}.`);
+      setDeleteTarget(null);
+      setForceRequired(false);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 400 && !force) {
+        setForceRequired(true);
+        return;
+      }
+      if (isDevAuthEnabled()) {
+        setModules((prev) => prev.filter((m) => m.id !== deleteTarget.id));
+        setDeleteTarget(null);
+        setForceRequired(false);
+        toast.info("Deleted module in local preview mode.");
+      } else {
+        toast.error(err instanceof Error ? err.message : "Delete failed.");
+      }
+    }
+  };
 
-    useEffect(() => {
-        if (selectedModule) {
-            fetchModuleResults(selectedModule.id);
-        }
-    }, [sortBy, sortOrder]);
-
-    const handleModuleClick = (module: Module) => {
-        fetchModuleResults(module.id);
-    };
-
-    const handleEditClick = (module: Module, e: React.MouseEvent) => {
-        e.stopPropagation();
-        setEditingModule(module);
-        setEditCode(module.code);
-        setEditName(module.name);
-        setEditCredits(module.credits.toString());
-    };
-
-    const handleSaveEdit = async () => {
-        if (!editingModule) return;
-
-        try {
-            const token = localStorage.getItem("access_token");
-            const response = await fetch(`${API_URL}/api/modules/${editingModule.id}`, {
-                method: "PUT",
-                headers: {
-                    "Content-Type": "application/json",
-                    Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({
-                    code: editCode,
-                    name: editName,
-                    credits: parseFloat(editCredits),
-                }),
-            });
-
-            if (!response.ok) throw new Error("Failed to update module");
-
-            setEditingModule(null);
-            fetchModules();
-            if (selectedModule?.id === editingModule.id) {
-                fetchModuleResults(editingModule.id);
-            }
-        } catch (error: any) {
-            alert(error.message);
-        }
-    };
-
-    const handleDeleteClick = async (module: Module, e: React.MouseEvent) => {
-        e.stopPropagation();
-
-        if (!confirm(`Are you sure you want to delete module ${module.code}?`)) {
-            return;
-        }
-
-        try {
-            const token = localStorage.getItem("access_token");
-
-            // Try normal delete first
-            let response = await fetch(`${API_URL}/api/modules/${module.id}`, {
-                method: "DELETE",
-                headers: { Authorization: `Bearer ${token}` },
-            });
-
-            // If it fails with 400, it might have results
-            if (response.status === 400) {
-                const error = await response.json();
-
-                // Ask if user wants to force delete
-                const forceDelete = confirm(
-                    `${error.detail}\n\nDo you want to delete this module along with all student results? This cannot be undone.`
-                );
-
-                if (forceDelete) {
-                    // Try again with force=true
-                    response = await fetch(`${API_URL}/api/modules/${module.id}?force=true`, {
-                        method: "DELETE",
-                        headers: { Authorization: `Bearer ${token}` },
-                    });
-
-                    if (!response.ok) {
-                        throw new Error("Failed to delete module");
-                    }
-                } else {
-                    return; // User cancelled force delete
-                }
-            } else if (!response.ok) {
-                throw new Error("Failed to delete module");
-            }
-
-            if (selectedModule?.id === module.id) {
-                setSelectedModule(null);
-            }
-            fetchModules();
-            alert("Module deleted successfully");
-        } catch (error: any) {
-            alert(error.message || "Failed to delete module");
-        }
-    };
-
-    const getGradeColor = (grade: string) => {
-        if (["A+", "A", "A-"].includes(grade)) return "text-green-700 bg-green-100";
-        if (["B+", "B", "B-"].includes(grade)) return "text-blue-700 bg-blue-100";
-        if (["C+", "C", "C-"].includes(grade)) return "text-yellow-700 bg-yellow-100";
-        if (["D+", "D"].includes(grade)) return "text-orange-700 bg-orange-100";
-        return "text-red-700 bg-red-100";
-    };
-
-    return (
-        <div className="min-h-screen bg-gray-50">
-            {/* Header */}
-            <nav className="bg-white border-b">
-                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-                    <div className="flex justify-between items-center h-16">
-                        <div className="flex items-center space-x-2">
-                            <div className="w-8 h-8 bg-gradient-to-br from-indigo-600 to-purple-600 rounded-lg"></div>
-                            <span className="text-2xl font-bold bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-transparent">
-                                GradeLens
-                            </span>
-                        </div>
-                        <div className="flex items-center space-x-4">
-                            <Link href="/admin/dashboard" className="text-gray-700 hover:text-indigo-600">
-                                Dashboard
-                            </Link>
-                            <Link href="/admin/students" className="text-gray-700 hover:text-indigo-600">
-                                Students
-                            </Link>
-                            <Link href="/leaderboard" className="text-gray-700 hover:text-indigo-600">
-                                Leaderboard
-                            </Link>
-                        </div>
-                    </div>
-                </div>
-            </nav>
-
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-                <h1 className="text-3xl font-bold text-gray-900 mb-8">Module Management</h1>
-
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                    {/* Modules List */}
-                    <div className="lg:col-span-1">
-                        <div className="bg-white rounded-xl shadow-sm p-6">
-                            <h2 className="text-xl font-semibold mb-4 text-gray-900">All Modules</h2>
-                            {loading ? (
-                                <p className="text-gray-500">Loading...</p>
-                            ) : (
-                                <div className="space-y-2">
-                                    {modules.map((module) => (
-                                        <div
-                                            key={module.id}
-                                            className={`relative group p-4 rounded-lg border transition-all ${selectedModule?.id === module.id
-                                                ? "border-indigo-600 bg-indigo-50"
-                                                : "border-gray-200 hover:border-indigo-300"
-                                                }`}
-                                        >
-                                            <button
-                                                onClick={() => handleModuleClick(module)}
-                                                className="w-full text-left"
-                                            >
-                                                <div className="font-semibold text-gray-900">{module.code}</div>
-                                                <div className="text-sm text-gray-600">{module.name}</div>
-                                                <div className="text-xs text-gray-500 mt-1">{module.credits} credits</div>
-                                            </button>
-
-                                            {/* Edit/Delete buttons */}
-                                            <div className="absolute top-2 right-2 flex space-x-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                                                <button
-                                                    onClick={(e) => handleEditClick(module, e)}
-                                                    className="p-1 bg-blue-500 text-white rounded hover:bg-blue-600"
-                                                    title="Edit module"
-                                                >
-                                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                                                    </svg>
-                                                </button>
-                                                <button
-                                                    onClick={(e) => handleDeleteClick(module, e)}
-                                                    className="p-1 bg-red-500 text-white rounded hover:bg-red-600"
-                                                    title="Delete module"
-                                                >
-                                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                                                    </svg>
-                                                </button>
-                                            </div>
-                                        </div>
-                                    ))}
-                                </div>
-                            )}
-                        </div>
-                    </div>
-
-                    {/* Module Results */}
-                    <div className="lg:col-span-2">
-                        {selectedModule ? (
-                            <div className="bg-white rounded-xl shadow-sm p-6">
-                                <div className="flex justify-between items-start mb-6">
-                                    <div>
-                                        <h2 className="text-2xl font-bold text-gray-900">{selectedModule.code}</h2>
-                                        <p className="text-gray-600">{selectedModule.name}</p>
-                                        <p className="text-sm text-gray-500 mt-1">
-                                            {selectedModule.credits} credits • {selectedModule.total_students} students
-                                        </p>
-                                    </div>
-                                </div>
-
-                                {/* Sorting Controls */}
-                                <div className="flex items-center space-x-4 mb-4">
-                                    <span className="text-sm font-medium text-gray-700">Sort by:</span>
-                                    <select
-                                        value={sortBy}
-                                        onChange={(e) => setSortBy(e.target.value as any)}
-                                        className="px-3 py-1 border border-gray-300 rounded-lg text-sm"
-                                    >
-                                        <option value="index">Index Number</option>
-                                        <option value="name">Name (A-Z)</option>
-                                        <option value="grade">Grade</option>
-                                    </select>
-                                    <button
-                                        onClick={() => setSortOrder(sortOrder === "asc" ? "desc" : "asc")}
-                                        className="px-3 py-1 border border-gray-300 rounded-lg text-sm hover:bg-gray-50"
-                                    >
-                                        {sortOrder === "asc" ? "↑ Ascending" : "↓ Descending"}
-                                    </button>
-                                </div>
-
-                                {/* Results Table */}
-                                <div className="overflow-x-auto">
-                                    <table className="w-full">
-                                        <thead className="bg-gray-50 border-b">
-                                            <tr>
-                                                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
-                                                    Index
-                                                </th>
-                                                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
-                                                    Name
-                                                </th>
-                                                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
-                                                    Grade
-                                                </th>
-                                                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
-                                                    Semester
-                                                </th>
-                                            </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-gray-200">
-                                            {selectedModule.results.map((result, idx) => (
-                                                <tr key={idx} className="hover:bg-gray-50">
-                                                    <td className="px-4 py-3 text-sm font-medium text-gray-900">
-                                                        {result.index_number}
-                                                    </td>
-                                                    <td className="px-4 py-3 text-sm text-gray-700">
-                                                        {result.full_name || result.initials || "-"}
-                                                    </td>
-                                                    <td className="px-4 py-3">
-                                                        <span
-                                                            className={`px-2 py-1 text-xs font-semibold rounded ${getGradeColor(
-                                                                result.grade
-                                                            )}`}
-                                                        >
-                                                            {result.grade}
-                                                        </span>
-                                                    </td>
-                                                    <td className="px-4 py-3 text-sm text-gray-700">
-                                                        Semester {result.semester}
-                                                    </td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                        ) : (
-                            <div className="bg-white rounded-xl shadow-sm p-12 text-center">
-                                <svg
-                                    className="mx-auto h-12 w-12 text-gray-400"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    viewBox="0 0 24 24"
-                                >
-                                    <path
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                        strokeWidth={2}
-                                        d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-                                    />
-                                </svg>
-                                <h3 className="mt-2 text-sm font-medium text-gray-900">No module selected</h3>
-                                <p className="mt-1 text-sm text-gray-500">
-                                    Select a module from the list to view student results
-                                </p>
-                            </div>
-                        )}
-                    </div>
-                </div>
-            </div>
-
-            {/* Edit Modal */}
-            {editingModule && (
-                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-                    <div className="bg-white rounded-xl p-6 max-w-md w-full mx-4">
-                        <h3 className="text-xl font-bold text-gray-900 mb-4">Edit Module</h3>
-                        <div className="space-y-4">
-                            <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-1">Module Code</label>
-                                <input
-                                    type="text"
-                                    value={editCode}
-                                    onChange={(e) => setEditCode(e.target.value)}
-                                    className="w-full px-3 py-2 border border-gray-300 rounded-lg"
-                                />
-                            </div>
-                            <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-1">Module Name</label>
-                                <input
-                                    type="text"
-                                    value={editName}
-                                    onChange={(e) => setEditName(e.target.value)}
-                                    className="w-full px-3 py-2 border border-gray-300 rounded-lg"
-                                />
-                            </div>
-                            <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-1">Credits</label>
-                                <input
-                                    type="number"
-                                    step="0.5"
-                                    value={editCredits}
-                                    onChange={(e) => setEditCredits(e.target.value)}
-                                    className="w-full px-3 py-2 border border-gray-300 rounded-lg"
-                                />
-                            </div>
-                        </div>
-                        <div className="flex space-x-3 mt-6">
-                            <button
-                                onClick={handleSaveEdit}
-                                className="flex-1 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700"
-                            >
-                                Save Changes
-                            </button>
-                            <button
-                                onClick={() => setEditingModule(null)}
-                                className="flex-1 px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300"
-                            >
-                                Cancel
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
+  const columns: TableColumn<ModuleItem>[] = [
+    {
+      key: "sem",
+      header: "Sem",
+      render: (r) => (
+        <span className="font-mono text-xs text-ink-secondary tabular-nums">
+          S{r.semester}
+        </span>
+      ),
+    },
+    {
+      key: "code",
+      header: "Module Code",
+      render: (r) => (
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-sm font-medium text-ink-primary">
+            {r.code}
+          </span>
+          {r.is_non_gpa ? <Badge tone="neutral">Non-GPA</Badge> : null}
+          {r.is_compulsory === false ? <Badge tone="info">Elective</Badge> : null}
         </div>
-    );
+      ),
+    },
+    {
+      key: "name",
+      header: "Module Title",
+      render: (r) => <span className="text-sm text-ink-primary">{r.name}</span>,
+    },
+    {
+      key: "program",
+      header: "Program",
+      render: (r) => (
+        <Badge tone={r.degree_program_code === "CIS" ? "info" : "crimson"} mono>
+          {r.degree_program_code || "IS"}
+        </Badge>
+      ),
+    },
+    {
+      key: "credits",
+      header: "Credits",
+      align: "right",
+      render: (r) => (
+        <span className="font-mono text-sm text-ink-primary tabular-nums">
+          {formatCredits(r.credits)}
+        </span>
+      ),
+    },
+    {
+      key: "actions",
+      header: "Actions",
+      align: "right",
+      render: (r) => (
+        <div className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => openEdit(r)}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-secondary hover:bg-raised hover:text-ink-primary"
+            aria-label={`Edit ${r.code}`}
+          >
+            <Edit3 className="h-3.5 w-3.5" strokeWidth={1.5} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDeleteTarget(r);
+              setForceRequired(false);
+            }}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-secondary hover:bg-raised hover:text-danger"
+            aria-label={`Delete ${r.code}`}
+          >
+            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+          </button>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <AppShell
+      portal="admin"
+      title="8-Semester Curriculum Explorer"
+      subtitle="Manage BScHons Information Systems & CIS module credits and Non-GPA exclusions"
+      actions={
+        <button
+          type="button"
+          onClick={openCreate}
+          className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-accent px-3 text-xs font-medium text-accent-ink hover:bg-accent-hover transition-colors"
+        >
+          <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
+          <span>Add module</span>
+        </button>
+      }
+    >
+      {/* Semester Filter Ribbon */}
+      <div className="flex flex-wrap items-center gap-1.5 rounded-[12px] border border-hairline bg-card p-2">
+        <button
+          type="button"
+          onClick={() => setSemesterFilter("ALL")}
+          className={cn(
+            "h-8 rounded-[8px] px-3 text-xs font-medium transition-colors",
+            semesterFilter === "ALL"
+              ? "bg-accent text-accent-ink"
+              : "text-ink-secondary hover:bg-raised hover:text-ink-primary"
+          )}
+        >
+          All semesters ({modules.length})
+        </button>
+        {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => (
+          <button
+            key={sem}
+            type="button"
+            onClick={() => setSemesterFilter(sem)}
+            className={cn(
+              "h-8 rounded-[8px] px-3 font-mono text-xs font-medium transition-colors tabular-nums",
+              semesterFilter === sem
+                ? "bg-accent text-accent-ink"
+                : "text-ink-secondary hover:bg-raised hover:text-ink-primary"
+            )}
+          >
+            Sem {sem}
+          </button>
+        ))}
+      </div>
+
+      {loading ? (
+        <div className="rounded-[12px] border border-hairline bg-card p-10 text-center text-sm text-ink-muted">
+          Loading curriculum catalog...
+        </div>
+      ) : (
+        <DataTable
+          columns={columns}
+          data={filtered}
+          rowKey={(m) => m.id}
+          caption="8-Semester Curriculum Modules"
+          emptyMessage="No modules defined for the selected semester."
+        />
+      )}
+
+      {/* Create / Edit Module Dialog */}
+      <ModalDialog
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        title={editing ? `Edit module ${editing.code}` : "Create curriculum module"}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setFormOpen(false)}
+              className="h-9 rounded-[8px] border border-hairline-strong bg-base px-4 text-sm font-medium text-ink-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="module-crud-form"
+              className="h-9 rounded-[8px] bg-accent px-4 text-sm font-medium text-accent-ink hover:bg-accent-hover"
+            >
+              {editing ? "Save changes" : "Create module"}
+            </button>
+          </>
+        }
+      >
+        <form id="module-crud-form" onSubmit={handleSave} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="mod-code"
+                className="block text-xs font-medium text-ink-secondary"
+              >
+                Module code
+              </label>
+              <input
+                id="mod-code"
+                type="text"
+                required
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                placeholder="IS2101"
+                className="mt-1 h-9 w-full rounded-[8px] border border-hairline-strong bg-base px-3 font-mono text-sm text-ink-primary"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="mod-credits"
+                className="block text-xs font-medium text-ink-secondary"
+              >
+                Credits
+              </label>
+              <input
+                id="mod-credits"
+                type="number"
+                step="0.5"
+                min="0.5"
+                required
+                value={credits}
+                onChange={(e) => setCredits(e.target.value)}
+                className="mt-1 h-9 w-full rounded-[8px] border border-hairline-strong bg-base px-3 font-mono text-sm text-ink-primary"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="mod-name"
+              className="block text-xs font-medium text-ink-secondary"
+            >
+              Module title
+            </label>
+            <input
+              id="mod-name"
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Database Management Systems"
+              className="mt-1 h-9 w-full rounded-[8px] border border-hairline-strong bg-base px-3 text-sm text-ink-primary"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="mod-sem"
+                className="block text-xs font-medium text-ink-secondary"
+              >
+                Semester
+              </label>
+              <select
+                id="mod-sem"
+                value={semester}
+                onChange={(e) => setSemester(e.target.value)}
+                className="mt-1 h-9 w-full rounded-[8px] border border-hairline-strong bg-base px-3 text-sm text-ink-primary"
+              >
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+                  <option key={s} value={s}>
+                    Semester {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="mod-deg"
+                className="block text-xs font-medium text-ink-secondary"
+              >
+                Degree scope
+              </label>
+              <select
+                id="mod-deg"
+                value={degree}
+                onChange={(e) =>
+                  setDegree(e.target.value as DegreeProgramCode | "ALL")
+                }
+                className="mt-1 h-9 w-full rounded-[8px] border border-hairline-strong bg-base px-3 text-sm text-ink-primary"
+              >
+                <option value="IS">IS only</option>
+                <option value="CIS">CIS only</option>
+                <option value="ALL">Shared (IS & CIS)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-6 pt-1">
+            <label className="inline-flex items-center gap-2 text-sm text-ink-secondary">
+              <input
+                type="checkbox"
+                checked={isCompulsory}
+                onChange={(e) => setIsCompulsory(e.target.checked)}
+                className="h-4 w-4 rounded accent-accent"
+              />
+              <span>Compulsory unit</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-sm text-ink-secondary">
+              <input
+                type="checkbox"
+                checked={isNonGpa}
+                onChange={(e) => setIsNonGpa(e.target.checked)}
+                className="h-4 w-4 rounded accent-accent"
+              />
+              <span>Non-GPA (excluded from GPA)</span>
+            </label>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* Delete Module Confirmation Dialog */}
+      <ModalDialog
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          setDeleteTarget(null);
+          setForceRequired(false);
+        }}
+        title={
+          forceRequired
+            ? `Force delete ${deleteTarget?.code} and all results`
+            : `Delete module ${deleteTarget?.code}`
+        }
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteTarget(null);
+                setForceRequired(false);
+              }}
+              className="h-9 rounded-[8px] border border-hairline-strong bg-base px-4 text-sm font-medium text-ink-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDelete(forceRequired)}
+              className="h-9 rounded-[8px] bg-danger px-4 text-sm font-medium text-white"
+            >
+              {forceRequired ? "Force delete module & results" : "Delete module"}
+            </button>
+          </>
+        }
+      >
+        <p className="text-sm text-ink-secondary">
+          {forceRequired
+            ? "This module already has published student results linked to it. Confirming force deletion permanently removes the module and all associated student grade records."
+            : `Confirm deletion of ${deleteTarget?.code} (${deleteTarget?.name}) from the curriculum catalog.`}
+        </p>
+      </ModalDialog>
+    </AppShell>
+  );
 }
