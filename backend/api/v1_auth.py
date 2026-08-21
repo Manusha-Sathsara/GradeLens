@@ -13,7 +13,7 @@ from database.connection import get_db
 from models.database_models import IdentityClaim, Profile, Student
 from services.audit_service import write_audit_log
 from models.schemas import AuthUserContext as AuthUser
-from services.auth_service import get_current_user, require_admin, resolve_student_for_profile
+from services.auth_service import get_current_user, require_admin, resolve_student_identity as resolve_student_for_profile
 
 router = APIRouter()
 settings = get_settings()
