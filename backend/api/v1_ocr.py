@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.config import get_settings
-from core.file_validation import validate_and_read_upload
+from core.file_validation import validate_upload_file as validate_and_read_upload
 from database.connection import get_db
 from models.database_models import Module, OCRBatch, OCRStagedRow, Result, ResultAttempt, Student
 from services.audit_service import write_audit_log
