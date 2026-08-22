@@ -42,7 +42,7 @@ app.add_middleware(
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
+    allow_headers=["Authorization", "Content-Type", "X-Requested-With", "X-Dev-Role", "X-Dev-Index"],
 )
 
 
@@ -67,10 +67,11 @@ async def health_check():
 
 
 # Import and mount v1 routers
-from api import v1_auth, v1_registry, v1_ocr, v1_advisor
+from api import v1_auth, v1_registry, v1_ocr, v1_advisor, v1_compat
 
 app.include_router(v1_auth.router, prefix="/api/v1/auth", tags=["Authentication"])
 app.include_router(v1_registry.router, prefix="/api/v1", tags=["Registry & Analytics"])
+app.include_router(v1_compat.router, prefix="/api/v1", tags=["Frontend API v1"])
 app.include_router(v1_ocr.router, prefix="/api/v1/ocr", tags=["OCR & Verification"])
 app.include_router(v1_advisor.router, prefix="/api/v1/advisor", tags=["Handbook Advisor"])
 

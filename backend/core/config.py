@@ -54,7 +54,7 @@ class Settings(BaseSettings):
 
     # Hybrid OCR Providers
     OCR_PRIMARY_PROVIDER: str = Field(default="gemini")
-    OCR_FALLBACK_PROVIDERS: str = Field(default="groq,mistral,self_hosted")
+    OCR_FALLBACK_PROVIDERS: str = Field(default="")
     GEMINI_API_KEY: str = Field(default="")
     GEMINI_MODEL: str = Field(default="gemini-2.5-flash")
     GROQ_API_KEY: str = Field(default="")
