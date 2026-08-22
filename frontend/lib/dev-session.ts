@@ -49,13 +49,13 @@ export function setClientDevSession(role: UserRole): SessionUser | null {
           full_name: "FOC Examination Registrar (Dev)",
           is_dev: true,
         }
-      : {
+        : {
           id: "dev-student-01",
-          email: "is22041@ms.sab.ac.lk",
-          username: "IS/2022/041",
+          email: "22fis0478@ms.sab.ac.lk",
+          username: "22FIS0478",
           role: "student",
-          index_number: "IS/2022/041",
-          full_name: "K. M. Perera",
+          index_number: "22FIS0478",
+          full_name: "MANUSHA SATHSARA JAYASINGHE",
           degree_program_code: "IS",
           batch_year: 2022,
           is_dev: true,

@@ -3,7 +3,7 @@
 import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, KeyRound, Mail, ShieldAlert, UserCheck } from "lucide-react";
+import { ArrowLeft, KeyRound, Mail, ShieldAlert } from "lucide-react";
 import { BrandMark } from "@/components/ui/BrandMark";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { useToast } from "@/components/ui/ToastProvider";
@@ -31,40 +31,6 @@ function LoginFormContent() {
 
   const supabaseReady = isSupabaseConfigured();
   const devAuthMode = isDevAuthEnabled();
-
-  const handleGoogleOAuth = async () => {
-    setErrorMessage("");
-    if (!supabaseReady) {
-      setErrorMessage(
-        "Supabase Auth is not configured in this environment. Use local development access below or contact the registrar."
-      );
-      return;
-    }
-
-    const supabase = createClient();
-    if (!supabase) return;
-
-    setLoading(true);
-    try {
-      const origin = window.location.origin;
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: {
-          redirectTo: `${origin}/auth/callback`,
-          queryParams: {
-            hd: "ms.sab.ac.lk",
-            prompt: "select_account",
-          },
-        },
-      });
-      if (error) throw error;
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Failed to initiate Google sign-in."
-      );
-      setLoading(false);
-    }
-  };
 
   const handleMagicLink = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -159,7 +125,7 @@ function LoginFormContent() {
     toast.info(
       role === "admin"
         ? "Signed in with local dev administrator cookie."
-        : "Signed in with local dev student cookie (IS/2022/041)."
+        : "Signed in with local dev student cookie (22FIS0478)."
     );
     const target =
       role === "admin"
@@ -220,7 +186,7 @@ function LoginFormContent() {
                     : "text-ink-secondary hover:text-ink-primary"
                 )}
               >
-                Student SSO
+                Student Email
               </button>
               <button
                 type="button"
@@ -252,24 +218,11 @@ function LoginFormContent() {
             ) : null}
 
             {tab === "student" ? (
-              <div className="mt-6 space-y-5">
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={handleGoogleOAuth}
-                  className="flex h-10 w-full items-center justify-center gap-2.5 rounded-[8px] bg-accent px-4 text-sm font-medium text-accent-ink hover:bg-accent-hover disabled:opacity-50 transition-colors"
-                >
-                  <UserCheck className="h-4 w-4" strokeWidth={1.5} />
-                  <span>Continue with University Google (@ms.sab.ac.lk)</span>
-                </button>
-
-                <div className="relative flex items-center py-1">
-                  <div className="flex-grow border-t border-hairline" />
-                  <span className="mx-3 shrink text-xs text-ink-muted">
-                    or email magic link
-                  </span>
-                  <div className="flex-grow border-t border-hairline" />
-                </div>
+              <div className="mt-6 space-y-4">
+                <p className="text-xs text-ink-secondary">
+                  Enter your university email (@ms.sab.ac.lk). We will send a one-time
+                  verification link to your Microsoft inbox.
+                </p>
 
                 {magicSent ? (
                   <div className="rounded-[10px] border border-success/35 bg-success/10 p-4 text-sm text-success">
@@ -297,7 +250,7 @@ function LoginFormContent() {
                           autoComplete="email"
                           value={magicEmail}
                           onChange={(e) => setMagicEmail(e.target.value)}
-                          placeholder="index@ms.sab.ac.lk"
+                          placeholder="22fis0478@ms.sab.ac.lk"
                           className="h-10 w-full rounded-[8px] border border-hairline-strong bg-base pl-9 pr-3 text-sm text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                         />
                       </div>
@@ -305,9 +258,10 @@ function LoginFormContent() {
                     <button
                       type="submit"
                       disabled={loading}
-                      className="h-10 w-full rounded-[8px] border border-hairline-strong bg-card text-sm font-medium text-ink-primary hover:bg-raised disabled:opacity-50 transition-colors"
+                      className="flex h-10 w-full items-center justify-center gap-2 rounded-[8px] bg-accent px-4 text-sm font-medium text-accent-ink hover:bg-accent-hover disabled:opacity-50 transition-colors"
                     >
-                      {loading ? "Sending link..." : "Send sign-in link"}
+                      <Mail className="h-4 w-4" strokeWidth={1.5} />
+                      <span>{loading ? "Sending link..." : "Send verification link"}</span>
                     </button>
                   </form>
                 )}
