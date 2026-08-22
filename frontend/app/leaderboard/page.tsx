@@ -60,7 +60,13 @@ export default function LeaderboardPage() {
     const list = entries.filter((row) => {
       if (batchYear && row.batch_year !== parseInt(batchYear, 10)) return false;
       if (degree && row.degree_program_code !== degree) return false;
-      if (q && !row.display_id.toLowerCase().includes(q)) return false;
+      if (
+        q &&
+        !row.display_id.toLowerCase().includes(q) &&
+        !(row.full_name || "").toLowerCase().includes(q) &&
+        !(row.initials || "").toLowerCase().includes(q)
+      )
+        return false;
       return true;
     });
 
@@ -114,7 +120,7 @@ export default function LeaderboardPage() {
     },
     {
       key: "display_id",
-      header: "Display ID",
+      header: "Index / ID",
       render: (row) => (
         <div className="flex items-center gap-2">
           <span className="font-mono text-sm font-medium text-ink-primary tabular-nums">
@@ -124,6 +130,15 @@ export default function LeaderboardPage() {
             <Badge tone="neutral">Alias</Badge>
           ) : null}
         </div>
+      ),
+    },
+    {
+      key: "student_name",
+      header: "Student",
+      render: (row) => (
+        <span className="text-sm text-ink-primary">
+          {row.full_name || row.initials || "Anonymous"}
+        </span>
       ),
     },
     {

@@ -312,10 +312,12 @@ class WhatIfResponse(BaseModel):
 
 
 class LeaderboardEntry(BaseModel):
-    """Privacy-preserving leaderboard entry: NEVER includes full_name, initials, or email."""
+    """Cohort leaderboard entry: exposes real name only for opted-in non-aliased students; NEVER email."""
 
     rank: int
     display_id: str
+    full_name: Optional[str] = None
+    initials: Optional[str] = None
     degree_program_code: str
     batch_year: int
     cgpa: float
