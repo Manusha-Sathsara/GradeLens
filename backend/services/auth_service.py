@@ -1,7 +1,7 @@
 """Authentication, RBAC, and hybrid 3-way student identity resolution."""
 from typing import Any, Dict, Optional
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -188,17 +188,59 @@ def resolve_user_from_claims(
 
 
 def get_current_user(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> AuthUserContext:
     """FastAPI dependency returning the authenticated user context."""
-    if credentials is None or not credentials.credentials:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required",
-        )
-    claims = decode_bearer_token(credentials.credentials)
-    return resolve_user_from_claims(db, claims)
+    settings = get_settings()
+    if credentials is not None and credentials.credentials:
+        claims = decode_bearer_token(credentials.credentials)
+        return resolve_user_from_claims(db, claims)
+
+    # Strictly gated local-development header auth (ignored completely in production)
+    if settings.is_dev_auth_enabled:
+        dev_role = request.headers.get("X-Dev-Role", "").strip().lower()
+        dev_index = request.headers.get("X-Dev-Index", "").strip().upper()
+        if dev_role in VALID_APP_ROLES:
+            if dev_role in ("admin", "super_admin"):
+                profile = _sync_profile(
+                    db,
+                    auth_user_id="dev-admin",
+                    email="admin@foc.sab.ac.lk",
+                    claim_role=dev_role,
+                    full_name="Registry Administrator",
+                )
+                db.commit()
+                return AuthUserContext(
+                    auth_user_id="dev-admin",
+                    email=profile.email,
+                    role=dev_role,  # type: ignore[arg-type]
+                    profile_id=profile.id,
+                    resolution_method="admin_profile",
+                    claim_required=False,
+                )
+            student = None
+            if dev_index:
+                student = db.scalar(select(Student).where(Student.index_number == dev_index))
+            if student is None:
+                student = db.scalar(select(Student).order_by(Student.index_number.asc()).limit(1))
+            if student is not None:
+                return AuthUserContext(
+                    auth_user_id=f"dev-{student.index_number.lower()}",
+                    email=student.university_email or f"{student.index_number.lower()}@ms.sab.ac.lk",
+                    role="student",
+                    profile_id=None,
+                    student_id=student.id,
+                    index_number=student.index_number,
+                    resolution_method="domain_prefix",
+                    claim_required=False,
+                )
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Authentication required",
+    )
 
 
 def require_admin(

@@ -85,6 +85,8 @@ export interface StudentDashboardData {
 export interface LeaderboardEntry {
   rank: number;
   display_id: string;
+  full_name?: string | null;
+  initials?: string | null;
   degree_program_code: DegreeProgramCode;
   batch_year: number;
   cgpa: number;

@@ -148,12 +148,13 @@ def test_hybrid_identity_resolution_and_idor_and_leaderboard_privacy():
             assert_student_owner(ctx1, s2)
         assert exc.value.status_code == 403
 
-        # Leaderboard privacy check (NO PII exposed)
+        # Leaderboard privacy check: real name shown for opted-in student, hidden for opted-out, email NEVER exposed
         lb = get_cohort_leaderboard(db)
         assert lb.total_students == 2
         serialized = lb.model_dump_json()
-        assert "SENSITIVE FULL NAME" not in serialized
-        assert "PIYARATNE" not in serialized
+        assert "SENSITIVE FULL NAME ONE" in serialized
+        assert "SENSITIVE FULL NAME TWO" not in serialized
+        assert "ANON-0002" in serialized
         assert "custom.student@ms.sab.ac.lk" not in serialized
         assert lb.leaderboard[0].display_id == "22FIS0447"
         assert lb.leaderboard[1].display_id.startswith("ANON-")

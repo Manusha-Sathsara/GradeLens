@@ -180,6 +180,8 @@ def _fetch_cohort_records(
         select(
             Student.id,
             Student.index_number,
+            Student.full_name,
+            Student.initials,
             Student.degree_program_code,
             Student.batch_year,
             Student.leaderboard_opt_in,
@@ -213,6 +215,8 @@ def _fetch_cohort_records(
             grouped[sid] = {
                 "student_id": sid,
                 "index_number": row.index_number,
+                "full_name": row.full_name,
+                "initials": row.initials,
                 "degree_program_code": row.degree_program_code,
                 "batch_year": row.batch_year,
                 "leaderboard_opt_in": row.leaderboard_opt_in,
@@ -240,11 +244,13 @@ def get_cohort_leaderboard(
     *,
     batch_year: Optional[int] = None,
     degree_program_code: Optional[str] = None,
+    sort_by: str = "weighted_fgpa",
     limit: int = 100,
 ) -> LeaderboardResponse:
     """
     Single-query aggregated cohort leaderboard.
-    Privacy rule: NEVER exposes full_name, initials, or email.
+    Shows real full_name/initials for opted-in students unless an anonymous alias is set.
+    Privacy rule: NEVER exposes university_email or individual module grades.
     """
     grouped = _fetch_cohort_records(
         db, batch_year=batch_year, degree_program_code=degree_program_code
@@ -263,15 +269,23 @@ def get_cohort_leaderboard(
 
         if item["leaderboard_alias"]:
             display_id = item["leaderboard_alias"]
+            full_name = None
+            initials = None
         elif item["leaderboard_opt_in"]:
             display_id = item["index_number"]
+            full_name = item["full_name"]
+            initials = item["initials"]
         else:
             display_id = f"ANON-{item['student_id']:04d}"
+            full_name = None
+            initials = None
 
         entries.append(
             LeaderboardEntry(
                 rank=0,
                 display_id=display_id,
+                full_name=full_name,
+                initials=initials,
                 degree_program_code=item["degree_program_code"],
                 batch_year=item["batch_year"],
                 cgpa=summary.cgpa,
@@ -280,9 +294,14 @@ def get_cohort_leaderboard(
             )
         )
 
-    entries.sort(
-        key=lambda e: (-e.cgpa, -e.weighted_fgpa, -e.total_gpa_credits, e.display_id)
-    )
+    if sort_by == "cgpa":
+        entries.sort(
+            key=lambda e: (-e.cgpa, -e.weighted_fgpa, -e.total_gpa_credits, e.display_id)
+        )
+    else:
+        entries.sort(
+            key=lambda e: (-e.weighted_fgpa, -e.cgpa, -e.total_gpa_credits, e.display_id)
+        )
     total = len(entries)
     sliced = entries[:limit]
     for idx, entry in enumerate(sliced, start=1):

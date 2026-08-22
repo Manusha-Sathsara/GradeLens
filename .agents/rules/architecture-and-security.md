@@ -6,7 +6,7 @@ trigger: always_on
 
 1. **Zero Unauthenticated PII**: Every endpoint returning student names, emails, transcripts, individual module results, OCR scans, or audit logs MUST enforce JWT authentication and RBAC (`student`, `admin`, `super_admin`).
 2. **Prevent IDOR**: Students may ONLY access their own `student_id` / `index_number` transcript, GPA, What-If simulations, and Advisor context.
-3. **Leaderboard Privacy**: Public/cohort leaderboard responses must NEVER include `full_name`, `initials`, or `email`. Only expose `rank`, `display_id` (index number or opt-in anonymous alias), `degree_program_code`, `batch_year`, `cgpa`, `weighted_fgpa`, and `total_gpa_credits`.
+3. **Leaderboard Privacy**: Public/cohort leaderboard responses may display `full_name` and `initials` for opted-in students without an anonymous alias, and MUST honor opt-out anonymous aliases. They must NEVER expose `email`, `university_email`, or individual module grades.
 4. **No `localStorage` Auth Tokens in Production**: Use `@supabase/ssr` HTTP-only/SSR cookies in Next.js. Local dev auth tokens are strictly gated behind `ENV=development` and `DEV_AUTH_MODE=true`.
 5. **No Secrets or PII in Git**: Never commit `.env`, `.env.local`, `*.db`, `Results/*.pdf`, or `storage/`.
 6. **File & CSV Safety**: Validate uploaded files by magic bytes and size cap before reading. Sanitize all CSV exports against formula injection (`=`, `+`, `-`, `@`, `\t`, `\r` prefixes).
