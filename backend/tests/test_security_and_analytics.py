@@ -110,7 +110,7 @@ def test_hybrid_identity_resolution_and_idor_and_leaderboard_privacy():
         # Way 2: exact university_email match
         ctx1 = resolve_user_from_claims(
             db,
-            {"sub": "auth-uid-1", "email": "custom.student@ms.sab.ac.lk", "role": "authenticated"},
+            {"sub": "00000000-0000-0000-0000-000000000001", "email": "custom.student@ms.sab.ac.lk", "role": "authenticated"},
             settings=dev_settings,
         )
         assert ctx1.resolution_method == "university_email"
@@ -119,7 +119,7 @@ def test_hybrid_identity_resolution_and_idor_and_leaderboard_privacy():
         # Way 1: exact auth_user_id match on subsequent call
         ctx1_again = resolve_user_from_claims(
             db,
-            {"sub": "auth-uid-1", "email": "custom.student@ms.sab.ac.lk"},
+            {"sub": "00000000-0000-0000-0000-000000000001", "email": "custom.student@ms.sab.ac.lk"},
             settings=dev_settings,
         )
         assert ctx1_again.resolution_method == "auth_user_id"
@@ -127,7 +127,7 @@ def test_hybrid_identity_resolution_and_idor_and_leaderboard_privacy():
         # Way 3: allowed domain prefix -> index_number match
         ctx2 = resolve_user_from_claims(
             db,
-            {"sub": "auth-uid-2", "email": "22fis0448@std.foc.sab.ac.lk"},
+            {"sub": "00000000-0000-0000-0000-000000000002", "email": "22fis0448@std.foc.sab.ac.lk"},
             settings=dev_settings,
         )
         assert ctx2.resolution_method == "domain_prefix"
@@ -136,7 +136,7 @@ def test_hybrid_identity_resolution_and_idor_and_leaderboard_privacy():
         # Way 4: unknown personal gmail -> claim_required
         ctx3 = resolve_user_from_claims(
             db,
-            {"sub": "auth-uid-3", "email": "random@gmail.com"},
+            {"sub": "00000000-0000-0000-0000-000000000003", "email": "random@gmail.com"},
             settings=dev_settings,
         )
         assert ctx3.resolution_method == "claim_required"

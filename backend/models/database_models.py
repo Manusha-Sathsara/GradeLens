@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    Uuid,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -32,9 +33,9 @@ def _utcnow() -> datetime:
 class Profile(Base):
     __tablename__ = "profiles"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=_uuid_str)
     auth_user_id: Mapped[Optional[str]] = mapped_column(
-        String(36), unique=True, nullable=True, index=True
+        Uuid(as_uuid=False), unique=True, nullable=True, index=True
     )
     email: Mapped[str] = mapped_column(
         String(255), unique=True, nullable=False, index=True
@@ -167,7 +168,7 @@ class Student(Base):
         String(255), unique=True, nullable=True, index=True
     )
     auth_user_id: Mapped[Optional[str]] = mapped_column(
-        String(36), unique=True, nullable=True, index=True
+        Uuid(as_uuid=False), unique=True, nullable=True, index=True
     )
     profile_id: Mapped[Optional[str]] = mapped_column(
         ForeignKey("profiles.id", ondelete="SET NULL"), nullable=True, index=True
@@ -210,7 +211,7 @@ class Student(Base):
 class OCRBatch(Base):
     __tablename__ = "ocr_batches"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=_uuid_str)
     module_code: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
     module_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("modules.id", ondelete="SET NULL"), nullable=True, index=True
@@ -225,8 +226,8 @@ class OCRBatch(Base):
     total_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     valid_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     warning_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    uploaded_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
-    verified_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    uploaded_by: Mapped[Optional[str]] = mapped_column(Uuid(as_uuid=False), nullable=True)
+    verified_by: Mapped[Optional[str]] = mapped_column(Uuid(as_uuid=False), nullable=True)
     verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -380,8 +381,8 @@ class ResultAttempt(Base):
 class IdentityClaim(Base):
     __tablename__ = "identity_claims"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
-    auth_user_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=_uuid_str)
+    auth_user_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False, index=True)
     email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     claimed_index_number: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
     student_id: Mapped[Optional[int]] = mapped_column(
@@ -389,7 +390,7 @@ class IdentityClaim(Base):
     )
     evidence_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
-    reviewed_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    reviewed_by: Mapped[Optional[str]] = mapped_column(Uuid(as_uuid=False), nullable=True)
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     rejection_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -432,7 +433,7 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    actor_user_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    actor_user_id: Mapped[Optional[str]] = mapped_column(Uuid(as_uuid=False), nullable=True, index=True)
     actor_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     actor_role: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     action: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
