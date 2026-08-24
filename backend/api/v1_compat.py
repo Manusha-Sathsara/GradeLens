@@ -3,20 +3,27 @@ GradeLens v2.0 — Frontend-Aligned /api/v1/* Route Layer
 Maps exact JSON contracts used by frontend/lib/api.ts to the live SQLAlchemy 2.0 services.
 """
 from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
 from statistics import median
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.config import get_settings
+from core.file_validation import validate_upload_file
 from database.connection import get_db
 from models.database_models import (
     AuditLog,
     IdentityClaim,
     Module,
     OCRBatch,
+    OCRStagedRow,
     Result,
+    ResultAttempt,
     Student,
 )
 from models.schemas import AuthUserContext, WhatIfOverrideItem, WhatIfRequest
@@ -25,8 +32,17 @@ from services.analytics_service import (
     get_cohort_leaderboard,
     simulate_what_if,
 )
+from services.audit_service import write_audit_log
 from services.auth_service import get_current_user, require_admin
 from services.gpa_calculator import GRADE_POINTS, evaluate_gpa_records, load_student_grade_records
+from services.ocr.pipeline import (
+    OCRPipeline,
+    infer_degree_from_index,
+    normalize_grade,
+    normalize_index_number,
+    normalize_module_code,
+)
+from services.ocr.preprocessor import rasterize_document
 from services.rag.advisor import AcademicAdvisor, build_student_metric_summary
 
 router = APIRouter()
@@ -403,25 +419,409 @@ async def admin_list_modules(semester: int | None = None, db: Session = Depends(
     ]
 
 
+def _batch_storage_dir(batch_id: str) -> Path:
+    d = Path(settings.LOCAL_STORAGE_DIR) / "ocr_batches" / str(batch_id)
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _batch_summary_dict(b: OCRBatch, db: Session | None = None) -> dict:
+    page_count = 1
+    if db is not None:
+        max_page = db.scalar(
+            select(OCRStagedRow.page_number)
+            .where(OCRStagedRow.batch_id == b.id)
+            .order_by(OCRStagedRow.page_number.desc())
+            .limit(1)
+        )
+        if max_page:
+            page_count = int(max_page)
+    return {
+        "id": b.id,
+        "filename": b.original_filename,
+        "module_code": b.module_code,
+        "semester": b.semester,
+        "provider": b.provider_used or "hybrid_opencv_gemini",
+        "status": "in_review" if b.status == "staged" else b.status,
+        "total_rows": b.total_rows,
+        "flagged_rows": b.warning_rows,
+        "page_count": page_count,
+        "uploaded_by": str(b.uploaded_by) if b.uploaded_by else "admin",
+        "created_at": b.created_at.isoformat() if b.created_at else datetime.now(timezone.utc).isoformat(),
+    }
+
+
 @router.get("/admin/ocr/batches", dependencies=[Depends(require_admin)])
 async def admin_ocr_batches(db: Session = Depends(get_db)):
     batches = db.scalars(select(OCRBatch).order_by(OCRBatch.created_at.desc())).all()
-    return [
-        {
-            "id": b.id,
-            "filename": b.original_filename,
-            "module_code": b.module_code,
-            "semester": b.semester,
-            "provider": b.provider_used or "hybrid_opencv_gemini",
-            "status": "in_review" if b.status == "staged" else b.status,
-            "total_rows": b.total_rows,
-            "flagged_rows": b.warning_rows,
-            "page_count": 1,
-            "uploaded_by": b.uploaded_by or "admin",
-            "created_at": b.created_at.isoformat() if b.created_at else datetime.now(timezone.utc).isoformat(),
-        }
-        for b in batches
+    return [_batch_summary_dict(b, db) for b in batches]
+
+
+@router.post("/admin/ocr/upload")
+async def admin_ocr_upload(
+    request: Request,
+    file: UploadFile = File(...),
+    provider: str = Form(default="hybrid_opencv_gemini"),
+    semester: int | None = Form(default=None),
+    module_code: str | None = Form(default=None),
+    admin: AuthUserContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    raw_bytes, _mime = await validate_upload_file(file, max_mb=settings.MAX_PDF_UPLOAD_MB)
+    safe_name = Path(file.filename or "result_sheet.pdf").name
+    file_hash = hashlib.sha256(raw_bytes).hexdigest()
+
+    roster_students = db.scalars(select(Student)).all()
+    roster_map = {s.index_number.upper(): s.id for s in roster_students}
+
+    pipeline = OCRPipeline(max_pages=settings.MAX_PDF_PAGES)
+    try:
+        extraction = await pipeline.process_document(raw_bytes, roster=roster_map)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"OCR extraction failed: {exc}") from exc
+
+    detected_code = normalize_module_code(module_code) or extraction.module_code or "UNKNOWN"
+    detected_sem = semester or extraction.semester or 1
+    if detected_sem < 1 or detected_sem > 8:
+        detected_sem = 1
+    matched_module = db.scalar(select(Module).where(Module.code == detected_code))
+
+    warning_count = sum(1 for r in extraction.rows if r.needs_review)
+    valid_count = len(extraction.rows) - warning_count
+
+    batch = OCRBatch(
+        module_code=detected_code,
+        module_id=matched_module.id if matched_module else None,
+        semester=detected_sem,
+        academic_year=extraction.academic_year,
+        original_filename=safe_name,
+        file_hash=file_hash,
+        provider_used=extraction.provider_used or provider,
+        status="staged",
+        total_rows=len(extraction.rows),
+        valid_rows=valid_count,
+        warning_rows=warning_count,
+        uploaded_by=admin.auth_user_id if admin.auth_user_id and len(admin.auth_user_id) == 36 else None,
+        notes="; ".join(extraction.warnings[:5]) if extraction.warnings else None,
+    )
+    db.add(batch)
+    db.flush()
+
+    # Save original file and rendered PNG pages for split-screen verification viewer
+    bdir = _batch_storage_dir(batch.id)
+    (bdir / safe_name).write_bytes(raw_bytes)
+    batch.storage_path = str(bdir / safe_name)
+    try:
+        rendered_pages = rasterize_document(raw_bytes, dpi=180, max_pages=settings.MAX_PDF_PAGES)
+        for p_idx, img in enumerate(rendered_pages, start=1):
+            img.save(bdir / f"page_{p_idx}.png", format="PNG")
+    except Exception:
+        pass
+
+    for row_num, row in enumerate(extraction.rows, start=1):
+        v_status = "warning" if row.needs_review else "valid"
+        db.add(
+            OCRStagedRow(
+                batch_id=batch.id,
+                row_number=row_num,
+                page_number=row.page_number or 1,
+                raw_index_number=row.raw_index or row.index_number,
+                normalized_index_number=row.matched_index_number or row.index_number,
+                matched_student_id=row.matched_student_id,
+                raw_grade=row.raw_grade or row.grade,
+                normalized_grade=row.grade,
+                confidence=float(row.confidence),
+                validation_status=v_status,
+                validation_message=json.dumps(row.review_reasons) if row.review_reasons else None,
+                is_approved=not row.needs_review,
+                is_published=False,
+            )
+        )
+
+    db.commit()
+    db.refresh(batch)
+
+    write_audit_log(
+        db,
+        action="ocr_batch.uploaded",
+        resource_type="ocr_batch",
+        resource_id=str(batch.id),
+        actor_user_id=admin.auth_user_id if admin.auth_user_id and len(admin.auth_user_id) == 36 else None,
+        actor_email=admin.email,
+        actor_role=admin.role,
+        details={"filename": safe_name, "module_code": detected_code, "total_rows": len(extraction.rows)},
+        ip_address=request.client.host if request.client else None,
+    )
+    return _batch_summary_dict(batch, db)
+
+
+@router.get("/admin/ocr/batches/{batch_id}", dependencies=[Depends(require_admin)])
+async def admin_ocr_batch_detail(batch_id: str, request: Request, db: Session = Depends(get_db)):
+    batch = db.get(OCRBatch, batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="OCR batch not found")
+
+    staged = db.scalars(
+        select(OCRStagedRow)
+        .where(OCRStagedRow.batch_id == batch.id)
+        .order_by(OCRStagedRow.page_number.asc(), OCRStagedRow.row_number.asc())
+    ).all()
+
+    student_ids = {r.matched_student_id for r in staged if r.matched_student_id}
+    students_by_id = (
+        {s.id: s for s in db.scalars(select(Student).where(Student.id.in_(student_ids))).all()}
+        if student_ids
+        else {}
+    )
+    prev_by_student: dict[int, str] = {}
+    if batch.module_id and student_ids:
+        prev_res = db.scalars(
+            select(Result).where(Result.module_id == batch.module_id, Result.student_id.in_(student_ids))
+        ).all()
+        prev_by_student = {r.student_id: r.grade for r in prev_res}
+
+    bdir = _batch_storage_dir(batch.id)
+    page_files = sorted(bdir.glob("page_*.png"))
+    base_url = str(request.base_url).rstrip("/")
+    page_urls = [
+        f"{base_url}/api/v1/admin/ocr/batches/{batch.id}/pages/{i}"
+        for i in range(1, max(len(page_files), 1) + 1)
     ]
+
+    out_rows = []
+    for r in staged:
+        student = students_by_id.get(r.matched_student_id) if r.matched_student_id else None
+        flags: list[str] = []
+        if r.validation_message:
+            try:
+                parsed = json.loads(r.validation_message)
+                flags = parsed if isinstance(parsed, list) else [str(parsed)]
+            except Exception:
+                flags = [r.validation_message]
+        out_rows.append({
+            "id": r.id,
+            "batch_id": batch.id,
+            "page_number": r.page_number,
+            "index_number": r.normalized_index_number or r.raw_index_number,
+            "resolved_student_name": student.full_name if student else None,
+            "module_code": batch.module_code,
+            "raw_grade": r.raw_grade,
+            "verified_grade": r.normalized_grade or r.raw_grade,
+            "previous_grade": prev_by_student.get(r.matched_student_id) if r.matched_student_id else None,
+            "attempt_number": 2 if (r.matched_student_id and r.matched_student_id in prev_by_student) else 1,
+            "is_repeat_capped": False,
+            "confidence": float(r.confidence),
+            "anomaly_flags": flags,
+            "is_valid": r.is_approved and (r.normalized_grade or r.raw_grade) != "INVALID",
+            "raw_text": f"{r.raw_index_number} {r.raw_grade}",
+        })
+
+    summary = _batch_summary_dict(batch, db)
+    summary["page_count"] = max(len(page_files), summary["page_count"])
+    summary["page_image_urls"] = page_urls
+    summary["rows"] = out_rows
+    return summary
+
+
+@router.get("/admin/ocr/batches/{batch_id}/pages/{page_number}")
+async def admin_ocr_batch_page_image(batch_id: str, page_number: int):
+    img_path = _batch_storage_dir(batch_id) / f"page_{page_number}.png"
+    if not img_path.exists():
+        raise HTTPException(status_code=404, detail="Rendered page image not found")
+    return FileResponse(img_path, media_type="image/png")
+
+
+class OCRRowPatch(BaseModel):
+    index_number: str | None = None
+    module_code: str | None = None
+    verified_grade: str | None = None
+    attempt_number: int | None = None
+    is_valid: bool | None = None
+
+
+@router.patch("/admin/ocr/batches/{batch_id}/rows/{row_id}", dependencies=[Depends(require_admin)])
+async def admin_ocr_patch_row(
+    batch_id: str,
+    row_id: int,
+    payload: OCRRowPatch,
+    db: Session = Depends(get_db),
+):
+    row = db.scalar(
+        select(OCRStagedRow).where(OCRStagedRow.id == row_id, OCRStagedRow.batch_id == batch_id)
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Staged row not found")
+
+    if payload.index_number is not None:
+        norm_idx = normalize_index_number(payload.index_number)
+        row.normalized_index_number = norm_idx
+        student = db.scalar(select(Student).where(Student.index_number == norm_idx))
+        row.matched_student_id = student.id if student else None
+    if payload.verified_grade is not None:
+        row.normalized_grade = normalize_grade(payload.verified_grade)
+    if payload.is_valid is not None:
+        row.is_approved = payload.is_valid
+        row.validation_status = "valid" if payload.is_valid else "warning"
+
+    db.commit()
+    db.refresh(row)
+    student = db.get(Student, row.matched_student_id) if row.matched_student_id else None
+    return {
+        "id": row.id,
+        "batch_id": batch_id,
+        "page_number": row.page_number,
+        "index_number": row.normalized_index_number or row.raw_index_number,
+        "resolved_student_name": student.full_name if student else None,
+        "module_code": payload.module_code or "",
+        "raw_grade": row.raw_grade,
+        "verified_grade": row.normalized_grade or row.raw_grade,
+        "attempt_number": payload.attempt_number or 1,
+        "is_repeat_capped": False,
+        "confidence": float(row.confidence),
+        "anomaly_flags": [],
+        "is_valid": row.is_approved,
+    }
+
+
+@router.post("/admin/ocr/batches/{batch_id}/publish")
+async def admin_ocr_publish(
+    batch_id: str,
+    request: Request,
+    admin: AuthUserContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    batch = db.get(OCRBatch, batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="OCR batch not found")
+
+    module = db.scalar(select(Module).where(Module.code == batch.module_code))
+    if not module:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Module '{batch.module_code}' not found in curriculum catalog. Create it first in Modules.",
+        )
+
+    rows = db.scalars(
+        select(OCRStagedRow).where(OCRStagedRow.batch_id == batch.id, OCRStagedRow.is_approved.is_(True))
+    ).all()
+
+    published_count = 0
+    for r in rows:
+        idx = normalize_index_number(r.normalized_index_number or r.raw_index_number)
+        grade = normalize_grade(r.normalized_grade or r.raw_grade)
+        if not idx or grade == "INVALID":
+            continue
+
+        student = db.get(Student, r.matched_student_id) if r.matched_student_id else None
+        if student is None:
+            student = db.scalar(select(Student).where(Student.index_number == idx))
+        if student is None:
+            deg = infer_degree_from_index(idx)
+            prog_code = "BScHons_CIS" if deg == "CIS" else "BScHons_IS"
+            try:
+                byear = 2000 + int(idx[:2])
+            except ValueError:
+                byear = 2022
+            student = Student(
+                index_number=idx,
+                degree_program_code=prog_code,
+                batch_year=byear,
+                university_email=f"{idx.lower()}@ms.sab.ac.lk",
+                is_enrolled=True,
+            )
+            db.add(student)
+            db.flush()
+
+        status_val = "HOLD" if grade == "HOLD" else ("MEDICAL" if grade == "MEDICAL" else ("AB" if grade == "AB" else "PUBLISHED"))
+        existing = db.scalar(
+            select(Result).where(Result.student_id == student.id, Result.module_id == module.id)
+        )
+        attempt_num = min(3, (existing.attempt_number + 1) if existing else 1)
+        raw_gp = GRADE_POINTS.get(grade) if status_val not in ("HOLD", "MEDICAL") else None
+        is_capped = False
+        eff_grade = grade
+        eff_gp = raw_gp
+        if attempt_num >= 2 and raw_gp is not None and raw_gp > 2.0:
+            eff_grade = "C"
+            eff_gp = 2.0
+            is_capped = True
+
+        if existing:
+            existing.grade = eff_grade
+            existing.grade_point = eff_gp
+            existing.semester = batch.semester
+            existing.attempt_number = attempt_num
+            existing.is_repeat_capped = is_capped
+            existing.status = status_val
+            existing.ocr_batch_id = batch.id
+            res_obj = existing
+        else:
+            res_obj = Result(
+                student_id=student.id,
+                module_id=module.id,
+                grade=eff_grade,
+                grade_point=eff_gp,
+                semester=batch.semester,
+                attempt_number=attempt_num,
+                is_repeat_capped=is_capped,
+                status=status_val,
+                ocr_batch_id=batch.id,
+            )
+            db.add(res_obj)
+            db.flush()
+
+        existing_att = db.scalar(
+            select(ResultAttempt).where(
+                ResultAttempt.student_id == student.id,
+                ResultAttempt.module_id == module.id,
+                ResultAttempt.attempt_number == attempt_num,
+            )
+        )
+        if not existing_att:
+            db.add(
+                ResultAttempt(
+                    result_id=res_obj.id,
+                    student_id=student.id,
+                    module_id=module.id,
+                    attempt_number=attempt_num,
+                    raw_grade=grade,
+                    effective_grade=eff_grade,
+                    effective_grade_point=eff_gp,
+                    semester=batch.semester,
+                    status=status_val,
+                    ocr_batch_id=batch.id,
+                )
+            )
+        r.is_published = True
+        published_count += 1
+
+    batch.status = "published"
+    batch.verified_by = admin.auth_user_id if admin.auth_user_id and len(admin.auth_user_id) == 36 else None
+    batch.verified_at = datetime.now(timezone.utc)
+    db.commit()
+
+    write_audit_log(
+        db,
+        action="ocr_batch.published",
+        resource_type="ocr_batch",
+        resource_id=str(batch.id),
+        actor_user_id=admin.auth_user_id if admin.auth_user_id and len(admin.auth_user_id) == 36 else None,
+        actor_email=admin.email,
+        actor_role=admin.role,
+        details={"module_code": batch.module_code, "published_count": published_count},
+        ip_address=request.client.host if request.client else None,
+    )
+    return {"published_count": published_count, "batch_id": batch.id}
+
+
+@router.delete("/admin/ocr/batches/{batch_id}", dependencies=[Depends(require_admin)])
+async def admin_ocr_delete_batch(batch_id: str, db: Session = Depends(get_db)):
+    batch = db.get(OCRBatch, batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="OCR batch not found")
+    db.delete(batch)
+    db.commit()
+    return Response(status_code=204)
 
 
 @router.get("/admin/claims", dependencies=[Depends(require_admin)])
